@@ -1,0 +1,26 @@
+# Секреты и ключи — никогда не коммитить
+*.key
+*.pem
+*.crt
+.keys.*
+.limits.json
+.token
+.port
+
+# Xray конфиг с реальными данными (только example)
+configs/xray/config.json
+
+# Файлы подписок
+subscriptions/
+
+# Бэкапы
+xray-backups/
+
+# Nginx с реальным токеном (только шаблон)
+nginx/sites/vpn.conf.live
+
+# Временные файлы
+*.tmp
+*.bak
+*.swp
+.DS_Store
