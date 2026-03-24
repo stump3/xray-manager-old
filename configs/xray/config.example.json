@@ -1,1 +1,126 @@
+{
+  "remarks": "Xray config example — VLESS+WS+TLS + VLESS+REALITY + Hysteria2",
 
+  "stats": {},
+  "api": {
+    "tag": "api",
+    "services": ["StatsService"]
+  },
+  "policy": {
+    "levels": {
+      "0": {
+        "statsUserUplink": true,
+        "statsUserDownlink": true
+      }
+    },
+    "system": {
+      "statsInboundUplink": true,
+      "statsInboundDownlink": true
+    }
+  },
+
+  "inbounds": [
+
+    // Stats API (только localhost)
+    {
+      "tag": "api",
+      "listen": "127.0.0.1",
+      "port": 10085,
+      "protocol": "dokodemo-door",
+      "settings": { "address": "127.0.0.1" }
+    },
+
+    // VLESS + WebSocket + TLS
+    // Nginx слушает :443, расшифровывает TLS и проксирует /ws сюда
+    {
+      "tag": "vless-ws",
+      "listen": "127.0.0.1",
+      "port": 10001,
+      "protocol": "vless",
+      "settings": {
+        "clients": [
+          // { "email": "user@domain", "id": "UUID" }
+        ],
+        "decryption": "none"
+      },
+      "streamSettings": {
+        "network": "ws",
+        "security": "none",
+        "wsSettings": {
+          "path": "/ws"
+        }
+      }
+    },
+
+    // VLESS + TCP + REALITY
+    // Слушает напрямую на :8443, без Nginx
+    {
+      "tag": "vless-reality",
+      "port": 8443,
+      "protocol": "vless",
+      "settings": {
+        "clients": [
+          // { "email": "user@domain", "id": "UUID", "flow": "xtls-rprx-vision" }
+        ],
+        "decryption": "none"
+      },
+      "streamSettings": {
+        "network": "tcp",
+        "security": "reality",
+        "realitySettings": {
+          "show": false,
+          "dest": "www.microsoft.com:443",
+          "xver": 0,
+          "serverNames": ["www.microsoft.com"],
+          "privateKey": "PRIVATE_KEY",
+          "shortIds": ["SHORTID"]
+        }
+      }
+    },
+
+    // Hysteria2 (нативный Xray)
+    // Слушает UDP:443 напрямую, без Nginx
+    {
+      "tag": "hysteria-xray",
+      "port": 443,
+      "protocol": "hysteria",
+      "settings": {
+        "users": [
+          // { "email": "user@domain", "password": "PASSWORD" }
+        ]
+      },
+      "streamSettings": {
+        "network": "hysteria",
+        "security": "tls",
+        "tlsSettings": {
+          "alpn": ["h3"],
+          "certificates": [
+            {
+              "certificateFile": "/etc/letsencrypt/live/DOMAIN/fullchain.pem",
+              "keyFile":         "/etc/letsencrypt/live/DOMAIN/privkey.pem"
+            }
+          ]
+        },
+        "hysteriaSettings": {
+          "version": 2,
+          "up":   "0",
+          "down": "0"
+        }
+      }
+    }
+
+  ],
+
+  "outbounds": [
+    { "tag": "direct",    "protocol": "freedom" },
+    { "tag": "block",     "protocol": "blackhole" }
+  ],
+
+  "routing": {
+    "domainStrategy": "IPIfNonMatch",
+    "rules": [
+      { "inboundTag": ["api"], "outboundTag": "api" },
+      { "type": "field", "domain": ["geosite:category-ads-all"], "outboundTag": "block" }
+    ]
+  }
+}
