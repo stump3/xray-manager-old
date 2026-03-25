@@ -11,11 +11,11 @@
 
 **VPN Infrastructure Manager for Linux**
 
-![Version](https://img.shields.io/badge/version-2.4.0-0ea5e9?style=flat-square)
+![Version](https://img.shields.io/badge/version-2.5.0-0ea5e9?style=flat-square)
 ![License](https://img.shields.io/badge/license-MIT-22c55e?style=flat-square)
 ![Platform](https://img.shields.io/badge/Ubuntu_22%2B_%7C_Debian_11%2B-orange?style=flat-square)
 
-[**Установка**](#-быстрая-установка) · [**Протоколы**](#-протоколы) · [**Подписка**](#-подписка) · [**Архитектура**](#-архитектура) · [**Файлы**](#-структура-файлов)
+[**Установка**](#-быстрая-установка) · [**Протоколы**](#-протоколы) · [**Подписка**](#-подписка) · [**Архитектура**](#-архитектура) · [**Файлы**](#-структура-файлов) · [**📖 Документация**](https://stump3.github.io/xray-manager/README.html)
 
 </div>
 
@@ -34,8 +34,8 @@
 ## ⚡ Быстрая установка
 
 ```bash
-git clone https://github.com/YOUR/xray-mgr.git
-cd xray-mgr
+git clone https://github.com/stump3/xray-manager.git
+cd xray-manager
 sudo bash scripts/install.sh
 ```
 
@@ -167,11 +167,9 @@ https://domain.com/TOKEN/clash/u/alice@vpn
 ### Репозиторий
 
 ```
-xray-mgr/
+xray-manager/
 ├── xray-manager.sh              ← основной скрипт
 ├── README.md
-├── CHANGELOG.md
-├── ENGINEERING.md
 ├── .gitignore
 │
 ├── nginx/
@@ -188,6 +186,9 @@ xray-mgr/
 │   └── certbot-deploy-hook.sh   ← авторестарт после обновления сертификата
 │
 └── docs/
+    ├── CHANGELOG.md             ← история изменений
+    ├── ENGINEERING.md           ← архитектурные решения
+    ├── README.html              ← документация (GitHub Pages)
     └── setup.md                 ← пошаговое руководство
 ```
 
