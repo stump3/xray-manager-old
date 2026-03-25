@@ -454,6 +454,7 @@ footer .links a:hover { color: var(--cyan); }
     <a href="#menu">Меню</a>
     <a href="#xray">Xray</a>
     <a href="#users">Пользователи</a>
+    <a href="#subscription">Подписка</a>
     <a href="#mtproto">MTProto</a>
     <a href="#hysteria">Hysteria2</a>
     <a href="#system">Система</a>
@@ -476,10 +477,10 @@ footer .links a:hover { color: var(--cyan); }
     </div>
     <h1>VPN Infrastructure Manager for Linux</h1>
     <div class="badges">
-      <span class="badge c">v 2.1.0</span>
+      <span class="badge c">v 2.5.0</span>
       <span class="badge g">MIT License</span>
       <span class="badge o">Ubuntu 22+ · Debian 11+</span>
-      <span class="badge p">2970 строк · один файл</span>
+      <span class="badge p">5186 строк · один файл</span>
     </div>
   </div>
 </header>
@@ -562,7 +563,7 @@ footer .links a:hover { color: var(--cyan); }
   </div>
 
 <pre><code><span class="cm"># Скачать и запустить</span>
-wget -qO xray-manager.sh https://raw.githubusercontent.com/.../xray-manager.sh
+wget -qO xray-manager.sh https://raw.githubusercontent.com/stump3/xray-manager/main/xray-manager.sh
 chmod +x xray-manager.sh
 sudo bash xray-manager.sh
 
@@ -598,7 +599,12 @@ sudo xray-manager</code></pre>
 <div><span class="mt-b">├── </span><span class="mt-x">3)</span><span class="mt-s"> Пользователи Xray</span></div>
 <div><span class="mt-b">│   ├── </span><span class="mt-s">Добавить · Удалить · Список · Ссылка + QR</span></div>
 <div><span class="mt-b">│   ├── </span><span class="mt-s">Статистика трафика (↑ uplink / ↓ downlink)</span></div>
-<div><span class="mt-b">│   └── </span><span class="mt-s">Лимит по дате и трафику (ГБ)</span></div>
+<div><span class="mt-b">│   ├── </span><span class="mt-s">Лимит по дате и трафику (ГБ)</span></div>
+<div><span class="mt-b">│   └── </span><span class="mt-s">📡 Подписка</span></div>
+<div><span class="mt-b">│       ├── </span><span class="mt-s">Запустить / Остановить · Обновить файлы</span></div>
+<div><span class="mt-b">│       ├── </span><span class="mt-s">Показать ссылки · Подписка пользователя</span></div>
+<div><span class="mt-b">│       ├── </span><span class="mt-s">⏱ Интервал обновления (1–168 ч)</span></div>
+<div><span class="mt-b">│       └── </span><span class="mt-s">🔁 Автообновление при добавлении</span></div>
 <div><span class="mt-b">│</span></div>
 <div><span class="mt-b">├── </span><span class="mt-x">4)</span><span class="mt-s"> Управление Xray  </span><span class="mt-c">— статус · логи · гео · обновить ядро</span></div>
 <div><span class="mt-b">│</span></div>
@@ -774,6 +780,8 @@ location /vless {
   <div class="section-label">управление</div>
   <h2>Xray — пользователи и лимиты</h2>
 
+  <p>Имя пользователя — строковый идентификатор Xray для статистики. Допустимы короткие имена: <code>alice</code>, <code>bob</code>, <code>user1</code>. Реальный email не нужен, разрешены символы <code>a-z A-Z 0-9 . _ @ -</code>, минимум 2 символа.</p>
+
   <div class="tbl-wrap">
     <table>
       <thead><tr><th>Лимит</th><th>Формат</th><th>Триггер</th><th>Хранение</th></tr></thead>
@@ -791,6 +799,35 @@ location /vless {
 
   <h3>Статистика трафика</h3>
   <p>Данные берутся из Stats API (<code>127.0.0.1:10085</code>) через команду <code>xray api statsquery</code>. В интерфейсе отображается: ↑ uplink / ↓ downlink / = total и % от лимита.</p>
+
+  <h3>Добавление без разрыва соединений</h3>
+  <p>Пользователи добавляются и удаляются через gRPC API Xray (<code>xray api adu</code> / <code>xray api rmu</code>) — без <code>systemctl restart</code>. Существующие соединения не прерываются. Fallback на <code>restart</code> — только если Xray не активен.</p>
+</section>
+
+<div class="divider"></div>
+
+<!-- ── ПОДПИСКА ─────────────────────────────────────────────── -->
+<section id="subscription" class="fade-in">
+  <div class="section-label">подписка</div>
+  <h2>Сервер подписки</h2>
+
+  <p>Python3-сервер на <code>127.0.0.1:PORT</code>, раздаётся через Nginx или SSH-туннель. Токен в URL обязателен — сервер слушает только на localhost.</p>
+
+  <h3>Форматы URL</h3>
+  <div class="api-list">
+    <div class="api-item"><span class="method get">GET</span><span class="api-path">/{token}/sub</span><span class="api-desc">Base64 — все пользователи (v2rayN, v2rayNG)</span></div>
+    <div class="api-item"><span class="method get">GET</span><span class="api-path">/{token}/clash</span><span class="api-desc">Clash YAML — все пользователи (Mihomo)</span></div>
+    <div class="api-item"><span class="method get">GET</span><span class="api-path">/{token}/u/{email}</span><span class="api-desc">Base64 — конкретный пользователь</span></div>
+    <div class="api-item"><span class="method get">GET</span><span class="api-path">/{token}/clash/u/{email}</span><span class="api-desc">Clash YAML — конкретный пользователь</span></div>
+  </div>
+
+  <h3>Особенности</h3>
+  <div class="feat-grid">
+    <div class="feat-item"><div class="dot c"></div><div><strong>Profile-Update-Interval</strong><span>Заголовок настраивается от 1 до 168 ч. Смена вступает в силу при следующем запросе — перезапуск не нужен.</span></div></div>
+    <div class="feat-item"><div class="dot g"></div><div><strong>Автообновление</strong><span>При включённом флаге файлы подписки пересоздаются автоматически при каждом добавлении пользователя.</span></div></div>
+    <div class="feat-item"><div class="dot p"></div><div><strong>Через Nginx</strong><span><code>location /{token}/ { proxy_pass http://127.0.0.1:PORT; }</code></span></div></div>
+    <div class="feat-item"><div class="dot o"></div><div><strong>Через SSH-туннель</strong><span><code>ssh -L PORT:127.0.0.1:PORT user@server</code></span></div></div>
+  </div>
 </section>
 
 <div class="divider"></div>
@@ -891,7 +928,12 @@ net.core.rmem_max                = <span class="nm">26214400</span> <span class=
 net.core.wmem_max                = <span class="nm">26214400</span> <span class="cm"># 26 MB буфер передачи</span></code></pre>
 
   <h3>Бэкап и восстановление</h3>
-  <p>Бэкапы сохраняются в <code>/root/xray-backups/xray-backup-YYYYMMDD_HHMMSS.tar.gz</code> и содержат <code>config.json</code>, <code>.keys.*</code> и <code>.limits.json</code>.</p>
+  <p>Бэкапы сохраняются в <code>/root/xray-backups/xray-backup-YYYYMMDD_HHMMSS.tar.gz</code> и содержат <code>config.json</code>, <code>.keys.*</code> и <code>.limits.json</code>. Автоматически хранятся последние 7 архивов — старые удаляются при создании нового.</p>
+
+  <div class="callout info">
+    <span class="ico">🔒</span>
+    <div><strong>Защита при восстановлении:</strong> перед распаковкой архива все пути проверяются через <code>tar -tz</code>. Файлы за пределами <code>/usr/local/etc/xray/</code> вызывают ошибку и отмену операции (защита от path traversal).</div>
+  </div>
 
   <h3>Таймер лимитов</h3>
 <pre><code><span class="cm"># systemd timer — каждые 5 минут</span>
@@ -918,7 +960,11 @@ sudo xray-manager --check-limits</code></pre>
 <span class="ft-dir">/usr/local/etc/xray/</span>
 <span class="ft-b">├── </span><span class="ft-file">config.json</span><span class="ft-comm">                   ← конфигурация Xray (inbounds, routing, stats)</span>
 <span class="ft-b">├── </span><span class="ft-file">.keys.&lt;tag&gt;</span><span class="ft-comm">                   ← ключи протокола (x25519, shortId, sni)</span>
-<span class="ft-b">└── </span><span class="ft-file">.limits.json</span><span class="ft-comm">                  ← лимиты пользователей (expire_ts, quota)</span>
+<span class="ft-b">├── </span><span class="ft-file">.limits.json</span><span class="ft-comm">                  ← лимиты пользователей (expire_ts, quota)</span>
+<span class="ft-b">└── </span><span class="ft-dir">subscriptions/</span><span class="ft-comm">                ← файлы сервера подписки</span>
+<span class="ft-b">    ├── </span><span class="ft-file">.token · .port · .interval · .autoupdate</span>
+<span class="ft-b">    ├── </span><span class="ft-file">all.b64 · all.clash.yaml</span><span class="ft-comm">  ← общие подписки</span>
+<span class="ft-b">    └── </span><span class="ft-file">user_*.b64 · user_*.clash.yaml</span><span class="ft-comm"> ← по пользователям</span>
 
 <span class="ft-dir">/etc/telemt/</span>
 <span class="ft-b">└── </span><span class="ft-file">telemt.toml</span><span class="ft-comm">                   ← конфиг MTProto (пользователи, API, TLS)</span>
@@ -1041,13 +1087,14 @@ rm -rf /etc/hysteria</code></pre>
 <!-- ── Footer ──────────────────────────────────────────────── -->
 <div class="wrapper">
   <footer>
-    <div class="copy">Xray Manager v2.1.0 · MIT License</div>
+    <div class="copy">Xray Manager v2.5.0 · MIT License</div>
     <div class="links">
+      <a href="https://github.com/stump3/xray-manager">GitHub</a>
       <a href="https://github.com/XTLS/Xray-core">Xray-core</a>
       <a href="https://github.com/telemt/telemt">telemt</a>
       <a href="https://v2.hysteria.network">Hysteria2</a>
-      <a href="CHANGELOG.md">Changelog</a>
-      <a href="ENGINEERING.md">Engineering</a>
+      <a href="docs/CHANGELOG.md">Changelog</a>
+      <a href="docs/ENGINEERING.md">Engineering</a>
     </div>
   </footer>
 </div>
