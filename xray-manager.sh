@@ -8,6 +8,13 @@
 set -euo pipefail
 
 # ──────────────────────────────────────────────────────────────────────────────
+#  ОЧИСТКА ВРЕМЕННЫХ ФАЙЛОВ ПРИ ВЫХОДЕ
+# ──────────────────────────────────────────────────────────────────────────────
+_TMPFILES=()
+_cleanup() { [[ ${#_TMPFILES[@]} -gt 0 ]] && rm -f "${_TMPFILES[@]}" 2>/dev/null || true; }
+trap _cleanup EXIT
+
+# ──────────────────────────────────────────────────────────────────────────────
 #  ВЕРСИЯ
 # ──────────────────────────────────────────────────────────────────────────────
 MANAGER_VERSION="2.0.0"
@@ -306,7 +313,7 @@ _enable_stats_api() {
     # Добавить API inbound если нет
     local has_api; has_api=$(jq -r '.inbounds[] | select(.tag == "api") | .tag' "$XRAY_CONF" 2>/dev/null || echo "")
     if [[ -z "$has_api" ]]; then
-        local tmp; tmp=$(mktemp)
+        local tmp; tmp=$(mktemp); _TMPFILES+=("$tmp")
         jq --argjson port "$STATS_PORT" \
             '.inbounds += [{"tag":"api","listen":"127.0.0.1","port":$port,"protocol":"dokodemo-door","settings":{"address":"127.0.0.1"}}]' \
             "$XRAY_CONF" > "$tmp" && mv "$tmp" "$XRAY_CONF"
@@ -314,7 +321,7 @@ _enable_stats_api() {
     # Убедиться что HandlerService включён (нужен для xray api adu/rmu)
     local has_handler; has_handler=$(jq -r '(.api.services // []) | map(select(. == "HandlerService")) | length' "$XRAY_CONF" 2>/dev/null || echo "0")
     if [[ "$has_handler" == "0" ]]; then
-        local tmp; tmp=$(mktemp)
+        local tmp; tmp=$(mktemp); _TMPFILES+=("$tmp")
         jq '.api.services |= (. // [] | if map(select(. == "HandlerService")) | length == 0 then . + ["HandlerService"] else . end)' \
             "$XRAY_CONF" > "$tmp" && mv "$tmp" "$XRAY_CONF"
     fi
@@ -333,7 +340,7 @@ kget()    { grep "^${2}:" "$(kfile "$1")" 2>/dev/null | cut -d' ' -f2-; }
 # ──────────────────────────────────────────────────────────────────────────────
 
 cfg()     { jq -r "$1" "$XRAY_CONF" 2>/dev/null; }
-cfgw()    { local t; t=$(mktemp); jq "$1" "$XRAY_CONF" > "$t" && mv "$t" "$XRAY_CONF"; }
+cfgw()    { local t; t=$(mktemp); _TMPFILES+=("$t"); jq "$1" "$XRAY_CONF" > "$t" && mv "$t" "$XRAY_CONF"; }
 ib_exists() { [[ -n "$(jq -r --arg t "$1" '.inbounds[]|select(.tag==$t)|.tag' "$XRAY_CONF" 2>/dev/null)" ]]; }
 ib_list()   { jq -r '.inbounds[]|select(.tag!="api")|"\(.tag)|\(.port)|\(.protocol)|\(.streamSettings.network//"tcp")|\(.streamSettings.security//"none")"' "$XRAY_CONF" 2>/dev/null; }
 ib_del()    { cfgw "del(.inbounds[]|select(.tag==\"$1\"))"; }
@@ -351,7 +358,7 @@ ib_emails() {
 ib_users_count() { jq --arg t "$1" '[.inbounds[]|select(.tag==$t)|(.settings.clients//empty,.settings.users//empty)[]?]|length' "$XRAY_CONF" 2>/dev/null || echo 0; }
 
 ib_add() {
-    local json="$1"; local tmp; tmp=$(mktemp)
+    local json="$1"; local tmp; tmp=$(mktemp); _TMPFILES+=("$tmp")
     jq --argjson ib "$json" '.inbounds += [$ib]' "$XRAY_CONF" > "$tmp" && mv "$tmp" "$XRAY_CONF"
 }
 
@@ -363,7 +370,7 @@ xray_api_add_user() {
     local field="clients"
     [[ "${proto}:${net}" == "hysteria:hysteria" ]] && field="users"
     # Формируем минимальный inbound JSON для xray api adu
-    local tmp; tmp=$(mktemp /tmp/xray-adu-XXXXXX.json)
+    local tmp; tmp=$(mktemp /tmp/xray-adu-XXXXXX.json); _TMPFILES+=("$tmp")
     local protocol; protocol=$(ib_proto "$tag")
     jq -n \
         --arg tag "$tag" --arg proto "$protocol" \
@@ -397,7 +404,7 @@ _init_limits_file() {
 limit_set() {
     local tag="$1" email="$2" field="$3" value="$4"
     _init_limits_file
-    local tmp; tmp=$(mktemp)
+    local tmp; tmp=$(mktemp); _TMPFILES+=("$tmp")
     jq --arg t "$tag" --arg e "$email" --arg f "$field" --arg v "$value" \
         '.[$t][$e][$f] = $v' "$LIMITS_FILE" > "$tmp" && mv "$tmp" "$LIMITS_FILE"
 }
@@ -410,7 +417,7 @@ limit_get() {
 
 limit_del_user() {
     local tag="$1" email="$2"
-    local tmp; tmp=$(mktemp)
+    local tmp; tmp=$(mktemp); _TMPFILES+=("$tmp")
     jq --arg t "$tag" --arg e "$email" 'del(.[$t][$e])' "$LIMITS_FILE" > "$tmp" && mv "$tmp" "$LIMITS_FILE"
 }
 
@@ -438,6 +445,22 @@ check_limits() {
     local now; now=$(date +%s)
     local changed=0
 
+    # Один батч-запрос вместо N×2 отдельных вызовов xray api statsquery
+    local all_stats=""
+    if xray_active; then
+        all_stats=$("$XRAY_BIN" api statsquery \
+            --server="127.0.0.1:${STATS_PORT}" 2>/dev/null || true)
+    fi
+
+    # Получить трафик пользователя из заранее загруженного батча
+    _traffic_from_batch() {
+        local email="$1" dir="$2"
+        echo "$all_stats" \
+            | jq -r --arg n "user>>>${email}>>>traffic>>>${dir}" \
+                '[.[] | select(.name == $n)] | .[0].value // "0"' \
+              2>/dev/null || echo "0"
+    }
+
     while IFS='|' read -r tag _ proto _ _; do
         local emails=()
         while IFS= read -r em; do emails+=("$em"); done < <(ib_emails "$tag")
@@ -454,8 +477,8 @@ check_limits() {
             # Проверка трафика
             local limit_bytes; limit_bytes=$(limit_get "$tag" "$email" "traffic_limit_bytes")
             if [[ -n "$limit_bytes" && "$limit_bytes" != "null" && "$limit_bytes" -gt 0 ]]; then
-                local up; up=$(get_user_traffic "$email" "uplink")
-                local dn; dn=$(get_user_traffic "$email" "downlink")
+                local up; up=$(_traffic_from_batch "$email" "uplink")
+                local dn; dn=$(_traffic_from_batch "$email" "downlink")
                 local total=$(( up + dn ))
                 if [[ "$total" -ge "$limit_bytes" ]]; then
                     _remove_user_from_tag "$tag" "$email"
@@ -474,7 +497,7 @@ check_limits() {
 
 _remove_user_from_tag() {
     local tag="$1" email="$2"
-    local tmp; tmp=$(mktemp)
+    local tmp; tmp=$(mktemp); _TMPFILES+=("$tmp")
     jq --arg t "$tag" --arg e "$email" \
         '(.inbounds[]|select(.tag==$t)|.settings.clients) |= (. // [] | map(select(.email!=$e))) | (.inbounds[]|select(.tag==$t)|.settings.users) |= (. // [] | map(select(.email!=$e)))' \
         "$XRAY_CONF" > "$tmp" && mv "$tmp" "$XRAY_CONF"
@@ -517,7 +540,11 @@ gen_link() {
     local proto; proto=$(ib_proto "$tag")
     local net;   net=$(ib_net "$tag")
     local port;  port=$(ib_port "$tag")
-    local sip;   sip=$(server_ip)
+    # IP принимаем тремя способами (приоритет по убыванию):
+    #   1) явный $3 — вызывающий закешировал сам (локальный вызов)
+    #   2) _CACHED_SERVER_IP — экспортированный родителем (_sub_all_links)
+    #   3) server_ip() — одиночный вызов без кеша
+    local sip="${3:-${_CACHED_SERVER_IP:-$(server_ip)}}"
 
     case "${proto}:${net}" in
 
@@ -1100,7 +1127,7 @@ _fragment_enable() {
         --arg pkt "$packets" --arg len "$length" --arg inv "$interval" \
         '{"packets":$pkt,"length":$len,"interval":$inv}')
 
-    local tmp; tmp=$(mktemp)
+    local tmp; tmp=$(mktemp); _TMPFILES+=("$tmp")
     jq --arg t "$tag" --argjson fr "$frag_json" \
         '(.outbounds[]|select(.tag==$t)|.settings) |= (. // {} | .fragment = $fr)' \
         "$XRAY_CONF" > "$tmp" && mv "$tmp" "$XRAY_CONF"
@@ -1111,7 +1138,7 @@ _fragment_enable() {
 _fragment_disable() {
     local tag; tag=$(_fragment_get_freedom_tag)
     [[ -z "$tag" ]] && { err "Freedom outbound не найден"; return 1; }
-    local tmp; tmp=$(mktemp)
+    local tmp; tmp=$(mktemp); _TMPFILES+=("$tmp")
     jq --arg t "$tag" 'del(.outbounds[]|select(.tag==$t)|.settings.fragment)' \
         "$XRAY_CONF" > "$tmp" && mv "$tmp" "$XRAY_CONF"
     xray_restart
@@ -1182,7 +1209,7 @@ menu_freedom_noises() {
         --arg t "$noise_type" --arg p "$noise_size" --arg d "$noise_delay" \
         '[{"type":$t,"packet":$p,"delay":$d}]')
 
-    local tmp; tmp=$(mktemp)
+    local tmp; tmp=$(mktemp); _TMPFILES+=("$tmp")
     local has_freedom; has_freedom=$(jq -r '.outbounds[]|select(.protocol=="freedom" and (.tag=="direct" or .tag==null))|.tag' "$XRAY_CONF" 2>/dev/null | head -1)
 
     if [[ -n "$has_freedom" ]]; then
@@ -1292,7 +1319,7 @@ fallback_add() {
         + (if $alpn != "" then {alpn: $alpn} else {} end)
         + (if $path != "" then {path: $path} else {} end)')
 
-    local tmp; tmp=$(mktemp)
+    local tmp; tmp=$(mktemp); _TMPFILES+=("$tmp")
     jq --arg t "$tag" --argjson fb "$fb_obj" \
         '(.inbounds[]|select(.tag==$t)|.settings.fallbacks) |= (. // [] | . + [$fb])
          | (.inbounds[]|select(.tag==$t)|.streamSettings.tlsSettings.alpn) |=
@@ -1335,7 +1362,7 @@ fallback_clear() {
     box_end; read -rp "$(printf "${YELLOW}›${R} ") " idx
     local tag="${eligible[$((idx-1))]}"
     confirm "Удалить все fallbacks у '${tag}'?" && {
-        local tmp; tmp=$(mktemp)
+        local tmp; tmp=$(mktemp); _TMPFILES+=("$tmp")
         jq --arg t "$tag" 'del(.inbounds[]|select(.tag==$t)|.settings.fallbacks)' \
             "$XRAY_CONF" > "$tmp" && mv "$tmp" "$XRAY_CONF"
         xray_restart; ok "Fallbacks удалены"
@@ -1366,7 +1393,7 @@ menu_metrics() {
         case "$ch" in
             1) ;;
             2)
-                local tmp; tmp=$(mktemp)
+                local tmp; tmp=$(mktemp); _TMPFILES+=("$tmp")
                 jq 'del(.metrics)' "$XRAY_CONF" > "$tmp" && mv "$tmp" "$XRAY_CONF"
                 xray_restart; ok "Metrics отключён"; pause; return ;;
             0) return ;;
@@ -1376,14 +1403,14 @@ menu_metrics() {
     local port; ask "Порт Metrics" port "11111"
     local listen="127.0.0.1:${port}"
 
-    local tmp; tmp=$(mktemp)
+    local tmp; tmp=$(mktemp); _TMPFILES+=("$tmp")
     jq --arg l "$listen" '.metrics = {"tag":"metrics_out","listen":$l}' \
         "$XRAY_CONF" > "$tmp" && mv "$tmp" "$XRAY_CONF"
 
     # Добавить outbound для metrics если нет
     local has_m; has_m=$(jq -r '.outbounds[]|select(.tag=="metrics_out")|.tag' "$XRAY_CONF" 2>/dev/null)
     if [[ -z "$has_m" ]]; then
-        local tmp2; tmp2=$(mktemp)
+        local tmp2; tmp2=$(mktemp); _TMPFILES+=("$tmp2")
         jq '.outbounds += [{"tag":"metrics_out","protocol":"blackhole"}]' \
             "$XRAY_CONF" > "$tmp2" && mv "$tmp2" "$XRAY_CONF"
     fi
@@ -1487,7 +1514,7 @@ menu_hysteria_outbound() {
             }
         }')
 
-    local tmp; tmp=$(mktemp)
+    local tmp; tmp=$(mktemp); _TMPFILES+=("$tmp")
     jq --argjson ob "$out_json" '.outbounds += [$ob]' \
         "$XRAY_CONF" > "$tmp" && mv "$tmp" "$XRAY_CONF"
 
@@ -1553,7 +1580,7 @@ balancer_setup_observatory() {
     local selector_prefix
     ask "Префикс тегов для мониторинга (пусто = все)" selector_prefix "out-"
 
-    local tmp; tmp=$(mktemp)
+    local tmp; tmp=$(mktemp); _TMPFILES+=("$tmp")
     jq --arg url "$probe_url" \
        --arg inv "$probe_interval" \
        --arg sel "$selector_prefix" \
@@ -1596,7 +1623,7 @@ balancer_add() {
         *) strategy="random" ;;
     esac
 
-    local tmp; tmp=$(mktemp)
+    local tmp; tmp=$(mktemp); _TMPFILES+=("$tmp")
     jq --arg tag "$tag" --arg sel "$selector" --arg strat "$strategy" '
         if .routing.balancers == null then .routing.balancers = [] else . end |
         .routing.balancers += [{
@@ -1622,7 +1649,7 @@ balancer_del() {
     box_end; read -rp "$(printf "${YELLOW}›${R} ") " idx
     local sel_tag="${btags[$((idx-1))]}"
     confirm "Удалить балансировщик '${sel_tag}'?" && {
-        local tmp; tmp=$(mktemp)
+        local tmp; tmp=$(mktemp); _TMPFILES+=("$tmp")
         jq --arg t "$sel_tag" 'del(.routing.balancers[]|select(.tag==$t))' \
             "$XRAY_CONF" > "$tmp" && mv "$tmp" "$XRAY_CONF"
         xray_restart; ok "Удалён"
@@ -1912,8 +1939,12 @@ user_add() {
     local tag
     pick_inbound tag || { pause; return; }
     local email
-    ask "Имя (email)" email ""
-    [[ -z "$email" || "$email" == *" "* ]] && { err "Недопустимое имя"; pause; return; }
+    ask "Логин пользователя" email ""
+    [[ -z "$email" ]] && { err "Логин не может быть пустым"; pause; return; }
+    # Допускаем только безопасные символы: буквы, цифры, точка, дефис, подчёркивание, @
+    # @ используется как разделитель в конвенции alice@vpn (это не email, просто идентификатор)
+    # Запрещаем пробелы, ../ $() и прочие символы, которые попадают в URI и имена файлов
+    [[ ! "$email" =~ ^[a-zA-Z0-9._@-]+$ ]] && { err "Логин содержит недопустимые символы. Разрешены: a-z A-Z 0-9 . _ @ -"; pause; return; }
     # Проверка дублей
     local ex; ex=$(jq -r --arg t "$tag" --arg e "$email" \
         '[.inbounds[]|select(.tag==$t)|((.settings.clients//[]) + (.settings.users//[]))[]]|map(select(.email==$e))|.[0].email' "$XRAY_CONF" 2>/dev/null)
@@ -1974,7 +2005,7 @@ user_add() {
     fi
 
     # Добавить клиента (hysteria использует .settings.users, остальные — .settings.clients)
-    local tmp; tmp=$(mktemp)
+    local tmp; tmp=$(mktemp); _TMPFILES+=("$tmp")
     if [[ "${proto}:${net}" == "hysteria:hysteria" ]]; then
         jq --arg t "$tag" --argjson c "$client_json" \
             '(.inbounds[]|select(.tag==$t)|.settings.users) += [$c]' \
@@ -2168,7 +2199,7 @@ user_set_limit() {
                 ok "Дата истечения: $expire_date"
             fi
         else
-            local tmp; tmp=$(mktemp)
+            local tmp; tmp=$(mktemp); _TMPFILES+=("$tmp")
             jq --arg t "$tag" --arg e "$sel" 'del(.[$t][$e].expire_ts) | del(.[$t][$e].expire_date)' \
                 "$LIMITS_FILE" > "$tmp" && mv "$tmp" "$LIMITS_FILE"
             ok "Ограничение по дате снято"
@@ -2179,7 +2210,7 @@ user_set_limit() {
             limit_set "$tag" "$sel" "traffic_limit_gb" "$traffic_gb"
             ok "Лимит трафика: ${traffic_gb} GB"
         elif [[ "$traffic_gb" == "0" ]]; then
-            local tmp; tmp=$(mktemp)
+            local tmp; tmp=$(mktemp); _TMPFILES+=("$tmp")
             jq --arg t "$tag" --arg e "$sel" 'del(.[$t][$e].traffic_limit_bytes) | del(.[$t][$e].traffic_limit_gb)' \
                 "$LIMITS_FILE" > "$tmp" && mv "$tmp" "$LIMITS_FILE"
             ok "Ограничение по трафику снято"
@@ -2274,6 +2305,8 @@ SUB_AUTOUPDATE_FILE="${SUB_DIR}/.autoupdate"
 _sub_links_for_email() {
     local email="$1"
     local links=""
+    # Кешируем IP один раз до цикла — gen_link может вызываться N×M раз
+    local sip; sip="${_CACHED_SERVER_IP:-$(server_ip)}"
     while IFS='|' read -r tag port proto net sec; do
         # Проверить есть ли этот email в данном inbound
         local exists; exists=$(jq -r \
@@ -2284,7 +2317,7 @@ _sub_links_for_email() {
             "$XRAY_CONF" 2>/dev/null)
         [[ "$exists" -gt 0 ]] || continue
 
-        local link; link=$(gen_link "$tag" "$email")
+        local link; link=$(gen_link "$tag" "$email" "$sip")
         [[ -n "$link" ]] && links="${links}${link}"$'\n'
     done < <(ib_list)
 
@@ -2313,6 +2346,9 @@ except: pass
 _sub_all_links() {
     local -A seen_emails=()
     local all_links=""
+    # Кешируем IP один раз — gen_link вызывается N×M раз в цикле
+    local _CACHED_SERVER_IP; _CACHED_SERVER_IP=$(server_ip)
+    export _CACHED_SERVER_IP
 
     while IFS='|' read -r tag _ _ _ _; do
         while IFS= read -r em; do
@@ -2986,6 +3022,14 @@ do_backup() {
     [[ ${#files[@]} -eq 0 ]] && { warn "Нечего сохранять"; pause; return; }
     tar -czf "$bf" "${files[@]}" 2>/dev/null
     ok "Бэкап: ${CYAN}${bf}${R}"
+    # Ротация: хранить последние 7 бэкапов, удалять старые
+    local old_count; old_count=$(ls -t "${BACKUP_DIR}"/xray-backup-*.tar.gz 2>/dev/null | tail -n +8 | wc -l)
+    if [[ "$old_count" -gt 0 ]]; then
+        ls -t "${BACKUP_DIR}"/xray-backup-*.tar.gz 2>/dev/null | tail -n +8 | xargs -r rm -f
+        info "Удалено старых бэкапов: ${old_count}"
+    fi
+    local total; total=$(ls "${BACKUP_DIR}"/xray-backup-*.tar.gz 2>/dev/null | wc -l)
+    info "Всего бэкапов: ${total} (хранится последних 7)"
     pause
 }
 
@@ -3003,8 +3047,26 @@ do_restore() {
     read -rp "$(printf "${YELLOW}›${R} ") " ch
     [[ "$ch" == "0" || -z "$ch" ]] && return
     if [[ "$ch" -ge 1 && "$ch" -le ${#baks[@]} ]]; then
+        local bak="${baks[$((ch-1))]}"
+        # Защита от path traversal: проверяем что архив содержит только
+        # ожидаемые пути. Покрываем оба варианта: tar без ./ и с ./ префиксом
+        # (стандартный вывод tar -czf ... -C / ./usr/... содержит ./-префикс).
+        local bad_paths; bad_paths=$(tar -tzf "$bak" 2>/dev/null \
+            | grep -v -e '^usr/local/etc/xray/' \
+                      -e '^\./usr/local/etc/xray/' \
+                      -e '^var/log/xray/' \
+                      -e '^\./var/log/xray/' \
+                      -e '^\.$' \
+                      -e '^\./$' \
+            || true)
+        if [[ -n "$bad_paths" ]]; then
+            err "Архив содержит подозрительные пути — восстановление прервано"
+            box_row "  ${RED}Неожиданные пути в архиве:${R}"
+            echo "$bad_paths" | head -5 | while IFS= read -r p; do box_row "  ${DIM}${p}${R}"; done
+            box_end; pause; return
+        fi
         confirm "Восстановить? Текущий конфиг будет перезаписан." && {
-            tar -xzf "${baks[$((ch-1))]}" -C / 2>/dev/null
+            tar -xzf "$bak" -C / 2>/dev/null
             xray_restart; ok "Конфиг восстановлен"
         }
     fi
@@ -3034,9 +3096,9 @@ do_remove_all() {
 # ══════════════════════════════════════════════════════════════════════════════
 
 NC="$R"
-RED='\e[31m'; GREEN='\e[32m'; YELLOW='\e[33m'
-BLUE='\e[34m'; CYAN='\e[36m'; WHITE='\e[1;37m'
-GRAY='\e[90m'; BOLD='\e[1m'
+# Псевдонимы для совместимости с MTProto/Hysteria секциями — не переобъявляем цвета,
+# используем уже объявленные в начале файла (двойные кавычки, \e раскрывается).
+WHITE="${WHITE:-\e[1;37m}"
 
 die()       { printf "${RED}  ✗  %s${R}\n" "$*" >&2; exit 1; }
 gen_secret(){ openssl rand -hex 16; }
@@ -3188,7 +3250,7 @@ telemt_download_binary() {
         && url="https://github.com/${TELEMT_GITHUB_REPO}/releases/latest/download/telemt-${arch}-linux-${libc}.tar.gz" \
         || url="https://github.com/${TELEMT_GITHUB_REPO}/releases/download/${ver}/telemt-${arch}-linux-${libc}.tar.gz"
     info "Скачиваю telemt $ver..."
-    local tmp; tmp=$(mktemp -d)
+    local tmp; tmp=$(mktemp -d); _TMPFILES+=("$tmp")
     curl -fsSL "$url" | tar -xz -C "$tmp" \
         && install -m 0755 "$tmp/telemt" "$TELEMT_BIN" \
         && rm -rf "$tmp" \
@@ -4468,7 +4530,7 @@ _profile_add_rule() {
         warn "Правило уже есть в $(basename "$file" .json)"
         return 0
     fi
-    local tmp; tmp=$(mktemp)
+    local tmp; tmp=$(mktemp); _TMPFILES+=("$tmp")
     jq --argjson r "$rule_json" '.rules += [$r]' "$file" > "$tmp" && mv "$tmp" "$file"
 }
 
@@ -4477,7 +4539,7 @@ _profile_del_rule() {
     local file="$1"
     local rule_json="$2"
     [[ ! -f "$file" ]] && return 1
-    local tmp; tmp=$(mktemp)
+    local tmp; tmp=$(mktemp); _TMPFILES+=("$tmp")
     jq --argjson r "$rule_json" \
         '.rules = [.rules[]? | select(. != $r)]' \
         "$file" > "$tmp" && mv "$tmp" "$file"
@@ -4616,7 +4678,7 @@ routing_add() {
     box_end
     read -rp "$(printf "${YELLOW}›${R} ") " pos_ch
 
-    local tmp; tmp=$(mktemp)
+    local tmp; tmp=$(mktemp); _TMPFILES+=("$tmp")
     if [[ "$pos_ch" == "1" ]]; then
         # Вставить после служебного api-правила (индекс 0)
         jq --argjson r "$rule_json" \
@@ -4628,7 +4690,7 @@ routing_add() {
     fi
 
     # Сбросить имя профиля — конфиг изменён вручную
-    local tmp2; tmp2=$(mktemp)
+    local tmp2; tmp2=$(mktemp); _TMPFILES+=("$tmp2")
     jq '.routing._profile = "custom"' "$XRAY_CONF" > "$tmp2" && mv "$tmp2" "$XRAY_CONF"
 
     xray_restart
@@ -4684,10 +4746,10 @@ routing_del() {
     local del_rule_json; del_rule_json=$(jq -c --argjson n "$real_idx" '.routing.rules[$n]' "$XRAY_CONF" 2>/dev/null)
 
     confirm "Удалить правило #${ch}?" && {
-        local tmp; tmp=$(mktemp)
+        local tmp; tmp=$(mktemp); _TMPFILES+=("$tmp")
         jq --argjson n "$real_idx" 'del(.routing.rules[$n])' \
             "$XRAY_CONF" > "$tmp" && mv "$tmp" "$XRAY_CONF"
-        local tmp2; tmp2=$(mktemp)
+        local tmp2; tmp2=$(mktemp); _TMPFILES+=("$tmp2")
         jq '.routing._profile = "custom"' "$XRAY_CONF" > "$tmp2" && mv "$tmp2" "$XRAY_CONF"
         xray_restart
         ok "Правило удалено"
@@ -4744,7 +4806,7 @@ routing_reorder() {
     local real_idx="${display_indices[$((rule_num-1))]}"
     [[ -z "$real_idx" ]] && { warn "Неверный номер"; pause; return; }
 
-    local tmp; tmp=$(mktemp)
+    local tmp; tmp=$(mktemp); _TMPFILES+=("$tmp")
     if [[ "${dir,,}" == "u" && "$real_idx" -gt 1 ]]; then
         # Swap с предыдущим (не api)
         local prev_real="${display_indices[$((rule_num-2))]}"
@@ -4762,7 +4824,7 @@ routing_reorder() {
         warn "Невозможно переместить"
     fi
 
-    local tmp2; tmp2=$(mktemp)
+    local tmp2; tmp2=$(mktemp); _TMPFILES+=("$tmp2")
     jq '.routing._profile = "custom"' "$XRAY_CONF" > "$tmp2" && mv "$tmp2" "$XRAY_CONF"
     xray_restart
     pause
@@ -4794,7 +4856,7 @@ routing_strategy() {
         *) warn "Неверный выбор"; pause; return ;;
     esac
 
-    local tmp; tmp=$(mktemp)
+    local tmp; tmp=$(mktemp); _TMPFILES+=("$tmp")
     jq --arg s "$new_strat" '.routing.domainStrategy = $s' \
         "$XRAY_CONF" > "$tmp" && mv "$tmp" "$XRAY_CONF"
     xray_restart
@@ -4918,7 +4980,7 @@ profile_load() {
     local new_strategy; new_strategy=$(jq -r '.domainStrategy // "IPIfNonMatch"' "$file")
     local new_rules; new_rules=$(jq -c '.rules' "$file")
 
-    local tmp; tmp=$(mktemp)
+    local tmp; tmp=$(mktemp); _TMPFILES+=("$tmp")
     jq --arg strat "$new_strategy" \
        --arg name "$name" \
        --argjson ar "${api_rule:-null}" \
@@ -5059,7 +5121,7 @@ menu_profile_templates() {
         1)
             # Применить
             local api_rule; api_rule=$(jq -c '.routing.rules[]? | select(.inboundTag[0]? == "api")' "$XRAY_CONF" 2>/dev/null | head -1)
-            local tmp; tmp=$(mktemp)
+            local tmp; tmp=$(mktemp); _TMPFILES+=("$tmp")
             jq --arg strat "$tpl_strategy" \
                --arg name "$tpl_name" \
                --argjson ar "${api_rule:-null}" \
