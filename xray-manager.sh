@@ -1731,7 +1731,7 @@ proto_hysteria_xray() {
     [[ -z "$dom" ]]   && { err "Домен обязателен"; pause; return; }
     ib_exists "$tag"  && { err "Тег '$tag' уже занят"; pause; return; }
 
-    local pass; pass=$(openssl rand -base64 18 | tr -d '\n' | tr '+/' '-_' | tr -d '=')
+    local pass; pass=$(openssl rand -base64 18 | tr -d '\n' | tr -- '+/' '-_' | tr -d '=')
     info "Сгенерирован пароль: $pass"
 
     kset "$tag" domain   "$dom"
@@ -1973,7 +1973,7 @@ user_add() {
             client_json=$(jq -n --arg e "$email" --arg p "$pass" \
                 '{"email":$e,"password":$p}') ;;
         hysteria:hysteria)
-            local pass; pass=$(openssl rand -base64 18 | tr -d '\n' | tr '+/' '-_' | tr -d '=')
+            local pass; pass=$(openssl rand -base64 18 | tr -d '\n' | tr -- '+/' '-_' | tr -d '=')
             client_json=$(jq -n --arg e "$email" --arg p "$pass" \
                 '{"email":$e,"password":$p}') ;;
         shadowsocks:*)
@@ -3929,7 +3929,7 @@ hysteria_install() {
     read -rp "  Логин [admin]: " username < /dev/tty; username="${username:-admin}"
     read -rp "  Пароль (пусто = авто): " pass < /dev/tty
     if [ -z "$pass" ]; then
-        pass=$(openssl rand -base64 24 | tr -d '\n' | tr '+/' '-_' | tr -d '=')
+        pass=$(openssl rand -base64 24 | tr -d '\n' | tr -- '+/' '-_' | tr -d '=')
         info "Сгенерирован пароль: $pass"
     fi
     local conn_name; read -rp "  Название подключения [Hysteria2]: " conn_name < /dev/tty; conn_name="${conn_name:-Hysteria2}"
@@ -4123,7 +4123,7 @@ hysteria_add_user() {
             case "$ch" in
                 1) continue ;;
                 2) read -rp "  Новый пароль (пусто = авто): " new_pass < /dev/tty
-                   [ -z "$new_pass" ] && { new_pass=$(openssl rand -base64 18 | tr -d '\n' | tr '+/' '-_' | tr -d '='); info "Пароль: $new_pass"; }
+                   [ -z "$new_pass" ] && { new_pass=$(openssl rand -base64 18 | tr -d '\n' | tr -- '+/' '-_' | tr -d '='); info "Пароль: $new_pass"; }
                    sed -i "s/^    ${new_user}:.*$/    ${new_user}: \"${new_pass}\"/" "$HYSTERIA_CONFIG"
                    systemctl reload "$HYSTERIA_SVC" 2>/dev/null || systemctl restart "$HYSTERIA_SVC"
                    ok "Пароль для '${new_user}' обновлён"; return 0 ;;
@@ -4134,7 +4134,7 @@ hysteria_add_user() {
         fi
     done
     read -rp "  Пароль (пусто = авто): " new_pass < /dev/tty
-    [ -z "$new_pass" ] && { new_pass=$(openssl rand -base64 18 | tr -d '\n' | tr '+/' '-_' | tr -d '='); info "Сгенерирован пароль: $new_pass"; }
+    [ -z "$new_pass" ] && { new_pass=$(openssl rand -base64 18 | tr -d '\n' | tr -- '+/' '-_' | tr -d '='); info "Сгенерирован пароль: $new_pass"; }
     sed -i "/^  userpass:/a\\    ${new_user}: \"${new_pass}\"" "$HYSTERIA_CONFIG"
     systemctl reload "$HYSTERIA_SVC" 2>/dev/null || systemctl restart "$HYSTERIA_SVC"
     ok "Пользователь '${new_user}' добавлен"
