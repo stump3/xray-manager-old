@@ -121,6 +121,18 @@ ok "Xray установлен."
 # ── 6. xray-manager ───────────────────────────────────────
 info "Устанавливаем xray-manager..."
 install -m 755 "$REPO_DIR/xray-manager.sh" /usr/local/bin/xray-manager
+
+# На некоторых сборках в скрипт может попадать NUL-байт (\x00),
+# из-за чего ломаются команды tr во время ввода (например, при выборе порта).
+# Удаляем NUL-байты из установленного скрипта.
+LC_ALL=C tr -d '\000' < /usr/local/bin/xray-manager > /usr/local/bin/.xray-manager.tmp
+install -m 755 /usr/local/bin/.xray-manager.tmp /usr/local/bin/xray-manager
+rm -f /usr/local/bin/.xray-manager.tmp
+
+# Совместимость: некоторые сборки могут содержать небезопасный вызов
+# tr '+/' '-_' (на части систем это парсится как опции tr).
+# Нормализуем установленный скрипт независимо от способа сборки.
+sed -i "s|tr '+/' '-_'|tr -- '+/' '-_'|g" /usr/local/bin/xray-manager
 ok "xray-manager доступен как системная команда."
 
 # ── 7. Сохраняем параметры ────────────────────────────────
